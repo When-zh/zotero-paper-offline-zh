@@ -1,0 +1,15 @@
+{
+  "manifest_version": 2,
+  "name": "论文离线译 · 3.0.3 试用版",
+  "version": "3.0.3",
+  "description": "用本地学术翻译模型生成原版式中文 PDF，保留分栏、公式和图表。",
+  "author": "OpenAI Codex",
+  "applications": {
+    "zotero": {
+      "id": "paper-zh-quality@local.codex",
+      "strict_min_version": "8.0",
+      "strict_max_version": "10.*"
+    }
+  },
+  "homepage_url": "https://github.com/When-zh/zotero-paper-offline-zh"
+}
