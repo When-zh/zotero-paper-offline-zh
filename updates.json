@@ -1,0 +1,19 @@
+{
+  "addons": {
+    "paper-zh-quality@local.codex": {
+      "updates": [
+        {
+          "version": "3.1.1",
+          "update_link": "https://github.com/When-zh/zotero-paper-offline-zh/releases/download/v3.1.1/paper-zh-offline-3.1.1.xpi",
+          "update_hash": "sha256:9707d7bc240ba1fdf585c05a8fa78f0c47f88cb6fce547305bdc894e2f9830c2",
+          "applications": {
+            "zotero": {
+              "strict_min_version": "8.0",
+              "strict_max_version": "10.*"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

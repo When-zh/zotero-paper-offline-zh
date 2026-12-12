@@ -1,5 +1,23 @@
 const pluginID = "paper-zh-quality@local.codex";
 const qualityTitle = "精校中文 · ";
+const formats = {
+  pdf: "application/pdf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  odt: "application/vnd.oasis.opendocument.text",
+  ods: "application/vnd.oasis.opendocument.spreadsheet",
+  odp: "application/vnd.oasis.opendocument.presentation",
+  epub: "application/epub+zip",
+  html: "text/html",
+  htm: "text/html",
+  xhtml: "application/xhtml+xml",
+  txt: "text/plain",
+  md: "text/markdown",
+  markdown: "text/markdown",
+  csv: "text/csv",
+  tsv: "text/tab-separated-values",
+};
 let addonURI;
 let runtimeVersion;
 let stopped;
@@ -7,11 +25,7 @@ let job;
 let view;
 let runtimeTask;
 
-async function install() {
-  const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
-  const addon = await AddonManager.getAddonByID(pluginID);
-  if (addon) addon.applyBackgroundUpdates = AddonManager.AUTOUPDATE_DISABLE;
-}
+function install() {}
 
 function startup({ rootURI, version }) {
   addonURI = rootURI;
@@ -21,7 +35,8 @@ function startup({ rootURI, version }) {
   const ui = {};
   Services.scriptloader.loadSubScript(rootURI + "view.js", ui, "UTF-8");
   view = ui.createView({
-    Zotero, candidates, isSource, titleFor, activate, cancel,
+    Zotero, candidates, sourceKey, titleFor, activate, cancel, openAttachment,
+    version,
     getJob: () => job,
     logError: error => Zotero.logError(error),
   });
@@ -47,11 +62,26 @@ function shutdown() {
 function uninstall() {}
 
 function isSource(item) {
-  return Boolean(item && !item.deleted && item.isPDFAttachment() && !sourceKey(item));
+  return Boolean(item && !item.deleted && item.isFileAttachment() && formatFor(item) && !sourceKey(item));
+}
+
+function formatFor(item) {
+  const ext = /\.([a-z0-9]+)$/i.exec(item?.attachmentFilename || "")?.[1].toLowerCase();
+  return Object.hasOwn(formats, ext) ? ext : null;
 }
 
 function sourceKey(item) {
-  return /^paper-zh-(?:layout-)?([A-Z0-9]{8})\.pdf$/i.exec(item?.attachmentFilename || "")?.[1];
+  if (!item?.isFileAttachment() || !formatFor(item)) return null;
+  return /^paper-zh-(?:layout-)?([A-Z0-9]{8})(?:-r\d+)?\.[a-z0-9]+$/i.exec(item.attachmentFilename)?.[1];
+}
+
+async function openAttachment(item) {
+  if (item.isPDFAttachment() || formatFor(item) === "epub") {
+    await Zotero.Reader.open(item.id);
+  } else {
+    const pane = Zotero.getMainWindow()?.ZoteroPane;
+    if (pane) await pane.viewAttachment(item.id);
+  }
 }
 
 function candidates(item) {
@@ -61,25 +91,27 @@ function candidates(item) {
 }
 
 function attachName(source) {
-  return `paper-zh-${source.key}.pdf`;
+  const format = formatFor(source);
+  const revision = format === "pdf" ? "-r2" : "";
+  return `paper-zh-${source.key}${revision}.${format}`;
 }
 
 function titleFor(source) {
   const title = source.getField("title")?.trim();
   if (title && !/^(pdf|full text pdf|全文|全文 pdf)$/i.test(title)) return title;
-  return source.attachmentFilename?.replace(/\.pdf$/i, "") || source.parentItem?.getField("title") || "PDF";
+  return source.attachmentFilename?.replace(/\.[a-z0-9]+$/i, "") || source.parentItem?.getField("title") || "文档";
 }
 
 function findResult(source) {
   if (source.parentItem) {
     return Zotero.Items.get(source.parentItem.getAttachments())
-      .find(item => !item.deleted && item.isPDFAttachment()
+      .find(item => !item.deleted && item.isFileAttachment()
         && item.attachmentFilename === attachName(source) && item.getField("title").startsWith(qualityTitle));
   }
   const key = Zotero.Prefs.get(`extensions.${pluginID}.layoutResult.${source.libraryID}.${source.key}`, true);
   if (!key) return null;
   const item = Zotero.Items.getByLibraryAndKey(source.libraryID, key);
-  return item && !item.deleted ? item : null;
+  return item && !item.deleted && item.attachmentFilename === attachName(source) ? item : null;
 }
 
 function runtime() {
@@ -122,7 +154,11 @@ async function prepareRuntime() {
         directories.add(parent);
       }
       await IOUtils.remove(path, { ignoreAbsent: true });
-      reader.extract(entry, Zotero.File.pathToFile(path));
+      try {
+        reader.extract(entry, Zotero.File.pathToFile(path));
+      } catch (error) {
+        throw new Error(`Unable to unpack ${entry}: ${error}`, { cause: error });
+      }
       if (++index % 24 === 0) await Zotero.Promise.delay(1);
     }
   } finally {
@@ -170,10 +206,11 @@ async function activate(source, initiatingWindow) {
   if (!isSource(source)) {
     const key = sourceKey(source);
     const original = key && Zotero.Items.getByLibraryAndKey(source.libraryID, key);
-    if (isSource(original)) await Zotero.Reader.open(original.id);
+    if (isSource(original)) await openAttachment(original);
     return;
   }
-  const task = { source, running: true, status: "正在检查 PDF…", title: titleFor(source) };
+  const format = formatFor(source);
+  const task = { source, running: true, status: "正在检查文档…", title: titleFor(source) };
   job = task;
   view?.update();
   let folder;
@@ -181,19 +218,19 @@ async function activate(source, initiatingWindow) {
   try {
     const existing = findResult(source);
     if (existing && await existing.fileExists() && !task.canceled) {
-      publish(task, { running: false, result: existing, status: "已找到原版式译文" });
+      publish(task, { running: false, result: existing, status: "已找到译文" });
       view?.closePanels();
-      await Zotero.Reader.open(existing.id);
+      await openAttachment(existing);
       return;
     }
     const library = Zotero.Libraries.get(source.libraryID);
     if (!library.editable || !library.filesEditable) {
-      publish(task, { running: false, status: "当前文库没有保存 PDF 附件的权限。" });
+      publish(task, { running: false, status: "当前文库没有保存附件的权限。" });
       return;
     }
     const input = await source.getFilePathAsync();
     if (!input) {
-      publish(task, { running: false, status: "原 PDF 尚未下载。请先打开原文，再点翻译。" });
+      publish(task, { running: false, status: "原文件尚未下载。请先打开原文，再点翻译。" });
       return;
     }
 
@@ -223,7 +260,7 @@ async function activate(source, initiatingWindow) {
           new Date().toISOString(), `插件 ${runtimeVersion}，退出代码 ${exitCode}`,
           state.error || state.stage || "未收到翻译进度", details
         ].join("\n");
-        const history = PathUtils.join(PathUtils.parent(engine), "last-error-3.0.3.log");
+        const history = PathUtils.join(PathUtils.parent(engine), `last-error-${runtimeVersion}.log`);
         await IOUtils.writeUTF8(history, report, { tmpPath: history + ".tmp" }).catch(Zotero.logError);
       }
       const error = new Error(state.error || `本地翻译程序未能完成（退出代码 ${exitCode}）。`);
@@ -239,25 +276,25 @@ async function activate(source, initiatingWindow) {
       parentItemID: source.parentItemID || undefined,
       collections: source.parentItemID ? undefined : source.getCollections(),
       title: qualityTitle + task.title,
-      contentType: "application/pdf"
+      contentType: formats[format]
     });
     if (!source.parentItemID) {
       Zotero.Prefs.set(`extensions.${pluginID}.layoutResult.${source.libraryID}.${source.key}`, result.key, true);
     }
     const { retained } = await readState(status);
-    const finished = retained > 0 ? `已保存原版式译文，${retained} 段保留原文。` : "原版式译文已保存";
+    const finished = retained > 0 ? `译文已保存，${retained} 个文本块保留原文。` : "译文已保存";
     publish(task, { running: false, saving: false, result, status: finished });
     const main = Zotero.getMainWindow();
     if (main && view?.canOpenResult(initiatingWindow, source)) {
       view.closePanels();
-      await Zotero.Reader.open(result.id);
+      await openAttachment(result);
     }
   } catch (error) {
     if (!stopped && !task.canceled) {
       if (!error.userMessage) Zotero.logError(error);
       publish(task, { running: false, retryable: error.retryable !== false, status: task.result
         ? "已保存，点击「打开译文」重试。"
-        : error.userMessage ? error.message : "翻译未完成。请确认能打开原 PDF，然后重试。" });
+        : error.userMessage ? error.message : "翻译未完成。请确认能打开原文件，然后重试。" });
     }
   } finally {
     if (timer) clearInterval(timer);

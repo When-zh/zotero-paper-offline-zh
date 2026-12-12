@@ -61,6 +61,20 @@ TERMS = {
     "causal effect": "因果效应",
     "mixed-layer depth": "混合层深度",
     "thermocline": "温跃层",
+    "internal wave": "内波",
+    "internal tide": "内潮",
+    "luzon strait": "吕宋海峡",
+    "dongsha plateau": "东沙台地",
+    "continental slope": "大陆坡",
+    "tidal current": "潮流",
+    "oceanography": "海洋学",
+    "semidiurnal tide": "半日潮",
+    "diurnal tide": "全日潮",
+    "rotational dispersion": "旋转色散",
+    "nonhydrostatic": "非静力",
+    "trapped core": "滞留核心",
+    "pilot whale": "领航鲸",
+    "submarine ridge": "海脊",
     "yield strength": "屈服强度",
     "elongation at break": "断裂伸长率",
     "tensile strength": "抗拉强度",
@@ -82,6 +96,34 @@ FIXED_LABELS = {"yes": "是", "no": "否", "keep closed": "保持关闭", "keep 
 ACOUSTIC_CONTEXT = re.compile(r"\b(?:audio|sound|sounds|acoustic|recording|recordings)\b")
 PHYSICAL_CONTROL = re.compile(r"\b(?:roof|door|window|valve|lid|hatch|shutter|gate)\b", re.I)
 HEADING = re.compile(r"(?P<left>(?:<b\d+>)*)(?P<number>(?:\d+(?:\.\d+)*\.?\s+)?)(?P<label>[A-Za-z ]+)(?P<right>(?:</b\d+>)*)")
+RUN_IN_HEADINGS = ("abstract", "introduction", "background", "methods", "results",
+                   "discussion", "conclusion", "conclusions", "keywords")
+RUN_IN_LABELS = {**HEADINGS, "methods": "方法", "keywords": "关键词"}
+COMPACT_HEADINGS = {word.replace(" ", ""): label for word, label in RUN_IN_LABELS.items()}
+INLINE_HEADING = re.compile(
+    r"(?P<left>(?:<b\d+>)*)\s*(?P<label>"
+    + "|".join(r"\s*".join(word) for word in RUN_IN_HEADINGS)
+    + r")\s*[.:](?=\s|<|$)(?P<right>(?:\s*</b\d+>)*)\s*", re.I
+)
+EXACT_TERMS = {"oceanography": "海洋学", "oceanographer": "海洋学家", "oceanographers": "海洋学家"}
+SENTENCE_BREAK = re.compile(r"(?<!\b[A-Za-z]\.)(?<!\bet al\.)(?<!\bFig\.)(?<=[.!?])\s+(?=[A-Z])")
+
+
+def paragraph_chunks(text):
+    sentences = SENTENCE_BREAK.split(text)
+    chunks = []
+    pending = []
+    length = 0
+    for sentence in sentences:
+        if pending and length + len(sentence) > 680:
+            chunks.append((" ".join(pending), pending[-1]))
+            pending = []
+            length = 0
+        pending.append(sentence)
+        length += len(sentence) + 1
+    if pending:
+        chunks.append((" ".join(pending), pending[-1]))
+    return chunks
 
 
 class ModelDownloadError(RuntimeError):
@@ -159,8 +201,10 @@ class Inference:
         with self.client.open(request, timeout=timeout) as response:
             return json.load(response)
 
-    def translate(self, text, *, label_unit=False, context=""):
+    def translate(self, text, *, label_unit=False, context="", preceding=None):
         plain = text.strip()
+        if plain.casefold() in EXACT_TERMS:
+            return EXACT_TERMS[plain.casefold()]
         if MEASUREMENT_ONLY.fullmatch(plain):
             return text
         if label_unit and plain.casefold() in FIXED_LABELS:
@@ -171,38 +215,73 @@ class Inference:
         if re.fullmatch(r"<b\d+>\s*Points?\)", plain, flags=re.I):
             return MARKERS.match(plain)[0] + " 分)"
         heading = HEADING.fullmatch(text.strip())
-        if heading and (label := HEADINGS.get(heading["label"].strip().lower())):
-            return heading["left"] + heading["number"] + label + heading["right"]
-        lowered = text.casefold()
-        terms = [f"{source} 翻译成 {target}" for source, target in TERMS.items() if source in lowered]
+        if heading:
+            name = " ".join(heading["label"].lower().split())
+            label = RUN_IN_LABELS.get(name)
+            if label is None:
+                label = COMPACT_HEADINGS.get(name.replace(" ", ""))
+            if label:
+                return heading["left"] + heading["number"] + label + heading["right"]
+        inline = INLINE_HEADING.match(plain) if not label_unit else None
+        prefix = ""
+        body = text
+        if inline:
+            label = RUN_IN_LABELS[re.sub(r"\s+", "", inline["label"]).lower()]
+            prefix = inline["left"] + label
+            body = plain[inline.end():]
+            closing = re.sub(r"\s+", "", inline["right"])
+            if not MARKERS.sub("", body).strip():
+                return prefix + closing + body
+            prefix += "：" + closing
+        if not label_unit and preceding is None and len(body) > 1050 and not MARKERS.search(body):
+            chunks = paragraph_chunks(body)
+            if len(chunks) > 1:
+                chinese = []
+                previous = ""
+                for chunk, last_sentence in chunks:
+                    translated = self.translate(chunk, context=context, preceding=previous)
+                    if translated == chunk:
+                        break
+                    if translated and translated[-1] not in "。！？.!?）”’":
+                        translated += {".": "。", "!": "！", "?": "？"}.get(chunk[-1], "")
+                    chinese.append(translated)
+                    previous = last_sentence
+                else:
+                    return prefix + "".join(chinese)
+        lowered = body.casefold()
+        terms = [f"{source} 翻译成 {target}" for source, target in TERMS.items()
+                 if re.search(r"(?<![a-z])" + re.escape(source) + r"(?:s|es)?(?![a-z])", lowered)]
         acoustic_label = ("alarm" in context.casefold().split(" | ")
                           and bool(re.search(r"\balarm\b", lowered))
                           and bool(ACOUSTIC_CONTEXT.search(lowered)))
         if acoustic_label:
             terms.append("作为声音分类标签的 alarm 翻译成 警报声")
         glossary = "\n".join(terms)
-        protected = MARKERS.findall(text)
+        protected = MARKERS.findall(body)
         notes = []
         if len(self.document_context.split()) >= 3:
             notes.append(f"文档题目仅供参考：{self.document_context}")
         if context:
             kind = "表头及相邻单元格" if label_unit else "原文强调的词或标签"
             notes.append(f"{kind}，仅供判断含义：{context[:200]}")
+        if preceding:
+            notes.append(f"上一句仅供衔接和判断指代，不要重复翻译：{preceding[-320:]}")
         if glossary:
             notes.append(f"术语参考：\n{glossary}")
-        mode = "译文为简短表头或状态标签，保留原意。" if label_unit else "按完整句意组织中文，准确保留否定、条件、比较、指代和结论。"
+        mode = ("译文为简短表头或状态标签，保留原意。" if label_unit
+                else "按完整句意组织中文，核对主语、动作发出者与承受者，准确保留因果方向、否定、条件、比较和指代。")
         instruction = (
             f"将以下文本翻译为简体中文，只输出译文。{mode}"
             "使用自然严谨的学术中文。保留数字、单位、引文编号、公式和格式占位符："
         )
         max_tokens = min(2300, max(96, len(text) * 3 // 4 + 80))
         for attempt in range(2):
-            prefix = "\n".join(notes) + "\n\n" if notes else ""
+            guidance = "\n".join(notes) + "\n\n" if notes else ""
             if attempt:
-                prefix = "逐句核对，每个数值及符号都必须保留。\n"
+                guidance += "逐句核对，每个数值及符号都必须保留。\n"
                 if protected:
-                    prefix += "逐字保留下列占位符：" + json.dumps(protected, ensure_ascii=False) + "\n"
-            request = prefix + instruction + "\n" + text
+                    guidance += "逐字保留下列占位符：" + json.dumps(protected, ensure_ascii=False) + "\n"
+            request = guidance + instruction + "\n" + body
             response = self.call("/v1/chat/completions", {
                 "messages": [{"role": "user", "content": request}],
                 "temperature": 0 if attempt == 0 else 0.25,
@@ -210,15 +289,19 @@ class Inference:
             }, timeout=240)
             choice = response["choices"][0]
             value = choice["message"]["content"].strip()
+            if "dongsha plateau" in lowered:
+                value = re.sub(r"东沙(?:高原|高地|平台)", "东沙台地", value)
+            if "nonhydrostatic" in lowered:
+                value = value.replace("非非静力", "非静力")
             if acoustic_label:
                 value = re.sub(r"闹钟(?:声)?|警报(?!声)|报警声", "警报声", value)
             if (choice.get("finish_reason") != "length" and re.search(r"[\u3400-\u9fff]", value)
                     and (not acoustic_label or "警报声" in value)
                     and not BROKEN_MARKUP.search(MARKERS.sub("", value))
-                    and value.count("→") == text.count("→")
-                    and sorted(MARKERS.findall(value)) == sorted(MARKERS.findall(text))
-                    and measurements(value) == measurements(text)):
-                return value
+                    and value.count("→") == body.count("→")
+                    and sorted(MARKERS.findall(value)) == sorted(protected)
+                    and measurements(value) == measurements(body)):
+                return prefix + value
         return text
 
 
@@ -373,6 +456,17 @@ def verify_layout(source, rendered):
 
 
 def main(source, output, status, root, quick=False):
+    if source.suffix.lower() != ".pdf":
+        from document_formats import FORMATS, translate_document
+
+        if source.suffix.lower() not in FORMATS:
+            raise PaperError("暂不支持此文件格式。")
+        model = prepare_model(root.parent / "resources", status)
+        progress(status, stage="正在加载离线学术模型…")
+        with local_inference(root, model, status.parent) as engine:
+            translate_document(source, output, status, engine.translate)
+        return
+
     import pymupdf
 
     progress(status, stage="正在读取 PDF…")

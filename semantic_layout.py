@@ -31,6 +31,36 @@ def get_lines(block):
             and line["spans"]]
 
 
+def display_titles(page):
+    if page.number:
+        return
+    blocks = page.get_text("dict", flags=pdf.TEXTFLAGS_DICT & ~pdf.TEXT_PRESERVE_IMAGES)["blocks"]
+    lines = [line for block in blocks if block["type"] == 0 for line in get_lines(block)]
+    for rect, text, spans in lines:
+        largest = max(span["size"] for span in spans)
+        if (rect.y0 > page.rect.height * .28 or largest < max(30, page.rect.width * .06)
+                or not re.fullmatch(r"[A-Za-z]{6,}", text) or len(spans) < 2
+                or any(span["size"] < largest * .8 or span["color"] != spans[0]["color"]
+                       for span in spans)):
+            continue
+        if any(a["bbox"][2] + largest * .12 < b["bbox"][0]
+               for a, b in zip(spans, spans[1:])):
+            continue
+        baseline = spans[0]["origin"][1]
+        top = rect.y0
+        for other, _, other_spans in lines:
+            if other_spans is spans or not other.intersects(rect):
+                continue
+            if other.y1 >= baseline - largest * .14:
+                break
+            top = max(top, other.y1 + largest * .08)
+        else:
+            strips = [pdf.Rect(span["bbox"][0], baseline - largest * .14,
+                               span["bbox"][2], baseline - largest * .06) for span in spans]
+            draw_baseline = min(baseline + largest * .19, rect.y1 - largest * .14)
+            yield text, rect, strips, draw_baseline, top, pdf.sRGB_to_pdf(spans[0]["color"])
+
+
 def is_sentence_box(lines, width):
     if not 2 <= len(lines) <= 9:
         return False
@@ -123,9 +153,28 @@ def prepare(source, working: Path, font_folder: Path, translate):
             if page.rotation or any(page.annots(types=(pdf.PDF_ANNOT_REDACT,))):
                 continue
             links = [item["from"] for item in page.get_links()]
+            title_strips = []
+            for word, area, strips, baseline, top, color in display_titles(page):
+                if any(strip.intersects(link) for strip in strips for link in links):
+                    continue
+                rendered = translate(word)
+                if not re.search(r"[\u3400-\u9fff]", rendered) or "\n" in rendered:
+                    continue
+                font = fonts[1]
+                point = min((baseline - top) / font.ascender,
+                            area.width / font.text_length(rendered, fontsize=1))
+                if point < 18:
+                    continue
+                writer = pdf.TextWriter(page.rect)
+                left = (area.x0 + area.x1 - font.text_length(rendered, fontsize=point)) / 2
+                writer.append((left, baseline), rendered, font=font, fontsize=point)
+                for strip in strips:
+                    page.add_redact_annot(strip, fill=False, cross_out=False)
+                title_strips.extend(strips)
+                replacements.append(Replacement(index, writer, color))
             for lines, label_unit, context in units(page):
                 rects = [rect for rect, _, _ in lines]
-                if any(rect.intersects(link) for rect in rects for link in links):
+                if any(rect.intersects(region) for rect in rects for region in links + title_strips):
                     continue
                 text = " ".join(text for _, text, _ in lines)
                 key = (text, label_unit, context)

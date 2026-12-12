@@ -1,5 +1,5 @@
 function createView(api) {
-  const { Zotero, candidates, isSource, titleFor, activate, cancel } = api;
+  const { Zotero, candidates, sourceKey, titleFor, activate, cancel, openAttachment, version } = api;
   const html = "http://www.w3.org/1999/xhtml";
   const surfaces = new Map();
   const styles = new Map();
@@ -56,7 +56,7 @@ function createView(api) {
   }
 
   function openResult(item) {
-    if (item?.id) Zotero.Reader.open(item.id).catch(api.logError);
+    if (item?.id) openAttachment(item).catch(api.logError);
   }
 
   function setPanel(surface, open) {
@@ -83,7 +83,7 @@ function createView(api) {
     const items = surface.selection();
     if (items.length !== 1) return [];
     const item = items[0];
-    if (item?.isPDFAttachment() && !isSource(item)) return [item];
+    if (sourceKey(item)) return [item];
     return candidates(item);
   }
 
@@ -92,17 +92,17 @@ function createView(api) {
     applyStyles(doc);
     const trigger = node(doc, "button", "pzq-control", "精校翻译");
 
-    trigger.title = "论文离线译 3.0.3 · 保留原版式";
+    trigger.title = `论文离线译 ${version} · 翻译文档`;
     trigger.setAttribute("aria-expanded", "false");
     trigger.setAttribute("aria-controls", "paper-zh-quality-panel");
     const panel = node(doc, "section", "pzq-panel");
     panel.id = "paper-zh-quality-panel";
-    panel.setAttribute("aria-label", "论文离线译 3.0.3");
+    panel.setAttribute("aria-label", `论文离线译 ${version}`);
     panel.hidden = true;
     const header = node(doc, "div", "pzq-header");
     const close = node(doc, "button", "pzq-close", "×");
     close.setAttribute("aria-label", "收起");
-    header.append(node(doc, "strong", null, "论文离线译 3.0.3"), close);
+    header.append(node(doc, "strong", null, `论文离线译 ${version}`), close);
     const detail = node(doc, "div", "pzq-detail");
     const status = node(doc, "p", "pzq-status");
     status.setAttribute("role", "status");
@@ -113,7 +113,7 @@ function createView(api) {
     const actions = node(doc, "div", "pzq-actions");
     const stopTask = node(doc, "button", null, "取消翻译");
     const retry = node(doc, "button", "pzq-primary", "重试");
-    const chooseAnother = node(doc, "button", null, "换一份 PDF");
+    const chooseAnother = node(doc, "button", null, "换一份文档");
     const result = node(doc, "button", "pzq-primary", "打开译文");
     actions.append(stopTask, chooseAnother, retry, result);
     panel.append(header, detail, status, progress, choices, actions);
@@ -128,7 +128,7 @@ function createView(api) {
       surface.items = null;
       const task = api.getJob();
       const options = task?.running ? [] : currentItems(surface);
-      if (options.length === 1 && options[0].isPDFAttachment() && !isSource(options[0])) {
+      if (options.length === 1 && sourceKey(options[0])) {
         launch(surface, options[0]);
         return;
       }
@@ -175,14 +175,15 @@ function createView(api) {
     const { trigger, detail, status, progress, choices, stopTask, retry, chooseAnother, result } = surface;
     const task = api.getJob();
     const selected = surface.selection()[0];
-    const translated = selected?.isPDFAttachment() && !isSource(selected);
+    const translated = sourceKey(selected);
     trigger.textContent = task?.running
       ? (Number.isFinite(task.percent) ? `翻译 ${task.percent}%` : "翻译中…")
       : translated ? "查看原文" : "精校翻译";
     choices.replaceChildren();
     if (surface.items) {
       detail.textContent = "";
-      status.textContent = surface.items.length ? "选择要翻译的 PDF" : "请选中一份英文 PDF，或选中有 PDF 附件的条目。";
+      status.textContent = surface.items.length ? "选择要翻译的文档"
+        : "请选择 PDF、Office 文档、OpenDocument、EPUB、HTML、TXT、Markdown 或 CSV／TSV 附件。";
       for (const option of surface.items) {
         const button = node(choices.ownerDocument, "button", null, option.attachmentFilename || titleFor(option));
         button.addEventListener("click", () => launch(surface, option));
@@ -192,7 +193,7 @@ function createView(api) {
       return;
     }
     detail.textContent = task?.title || "";
-    status.textContent = task?.status || "选择 PDF 后即可离线翻译。";
+    status.textContent = task?.status || "选择文档后即可离线翻译。";
     progress.hidden = !task?.running;
     if (Number.isFinite(task?.percent)) {
       progress.max = 100;
@@ -219,7 +220,7 @@ function createView(api) {
     const anchor = inLibrary ? libraryAnchor : readerAnchor;
     if (trigger.previousElementSibling !== anchor) anchor.after(trigger);
     trigger.id = inLibrary ? "paper-zh-quality-library-button" : "paper-zh-quality-reader-button";
-    trigger.hidden = !inLibrary && tab.subType !== "pdf";
+    trigger.hidden = !inLibrary && !["pdf", "epub"].includes(tab.subType);
     surface.items = null;
     if (!surface.panel.hidden) setPanel(surface, false);
     updateSurface(surface);
