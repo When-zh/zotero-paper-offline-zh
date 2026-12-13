@@ -3,9 +3,9 @@
     "paper-zh-quality@local.codex": {
       "updates": [
         {
-          "version": "3.1.4",
-          "update_link": "https://github.com/When-zh/zotero-paper-offline-zh/releases/download/v3.1.4/paper-zh-offline-3.1.4.xpi",
-          "update_hash": "sha256:28cf95718a5b2be35310db1ff45daceb2c349070104616ceba1e411f2335b301",
+          "version": "3.2.1",
+          "update_link": "https://github.com/When-zh/zotero-paper-offline-zh/releases/download/v3.2.1/paper-zh-offline-3.2.1.xpi",
+          "update_hash": "sha256:73474aa35626582499a84e8392e8b9f8c7ac142e5f93dd0e3a31bec56c6a8b44",
           "applications": {
             "zotero": {
               "strict_min_version": "8.0",
