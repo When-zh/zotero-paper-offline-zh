@@ -1,0 +1,31 @@
+name: Publish Paper Offline Translate 3.1.4
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v3.1.1/paper-zh-offline-3.1.1.xpi" -o "$RUNNER_TEMP/base.xpi"
+          python3 build_release.py "$RUNNER_TEMP/base.xpi" dist
+          git archive --format=zip -o dist/paper-zh-offline-3.1.4-source.zip HEAD
+          cd dist
+          echo '28cf95718a5b2be35310db1ff45daceb2c349070104616ceba1e411f2335b301  paper-zh-offline-3.1.4.xpi' | sha256sum -c
+          sha256sum *.xpi *.zip > SHA256SUMS.txt
+      - name: Publish verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create v3.1.4 dist/* --draft --target "$GITHUB_SHA" --title "论文离线译 3.1.4 · 列表、公式与专业术语" --notes-file RELEASE.md
+          gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name=="v3.1.4" and .draft) | .assets[] | select(.name=="paper-zh-offline-3.1.4.xpi") | .digest' | grep -Fx 'sha256:28cf95718a5b2be35310db1ff45daceb2c349070104616ceba1e411f2335b301'
+          gh release edit v3.1.4 --draft=false --latest
