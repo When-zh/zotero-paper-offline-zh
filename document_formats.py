@@ -1,6 +1,7 @@
 """Translate text in common document formats while preserving their containers."""
 
 import csv
+from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 import html
 import io
@@ -73,7 +74,7 @@ class Translator:
                 parts.append("".join(translated))
             self.cache[core] = "".join(parts)
             done = self.count + self.retained
-            if done and done % 5 == 0:
+            if self.status and done and done % 5 == 0:
                 progress(self.status, stage=f"正在翻译文档 · 已处理 {done} 个文本块")
         return lead + self.cache[core] + tail
 
@@ -326,11 +327,39 @@ def part_type(name, extension):
     return None
 
 
-def translate_document(source: Path, output: Path, status: Path, run):
+def translate_document(source: Path, output: Path, status: Path, run, workers=1, learn=None):
     extension = source.suffix.lower()
     if extension not in FORMATS:
         raise PaperError("暂不支持此文件格式。")
     translator = Translator(run, status)
+
+    def render(data, kind):
+        def convert(callback):
+            if kind in TEXT_TYPES:
+                return translate_text(data, kind, callback)
+            return xml_part(data, kind, callback)
+
+        if workers > 1 or learn:
+            # Collect text first. Only inference is concurrent, never DOM/ZIP edits.
+            requests = {}
+            def collect(text, *, label_unit=False):
+                requests[text, label_unit] = None
+                return text
+            convert(Translator(collect, None))
+            if learn:
+                learn(key[0] for key in requests)
+            if workers == 1:
+                return convert(translator)
+            def infer(key):
+                return run(key[0], label_unit=key[1])
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                keys = list(requests)
+                for offset in range(0, len(keys), 48):
+                    batch = keys[offset:offset+48]
+                    for done, _ in enumerate(pool.map(infer, batch), offset+1):
+                        progress(status, stage=f"正在翻译当前部分 · {done} / {len(keys)} 个文本块")
+        return convert(translator)
+
     progress(status, stage="正在读取文档…")
     if extension in ZIP_TYPES:
         try:
@@ -348,14 +377,14 @@ def translate_document(source: Path, output: Path, status: Path, run):
                         raise PaperError("文档中的单个文字部分过大。请拆分后再翻译。")
                     data = original.read(entry)
                     if kind == "html":
-                        data = translate_text(data, ".html", translator)
+                        data = render(data, ".html")
                     elif kind:
-                        data = xml_part(data, kind, translator)
+                        data = render(data, kind)
                     result.writestr(copy(entry), data)
         except (BadZipFile, ExpatError) as exc:
             raise PaperError("无法读取文档包，请确认文件完整且未加密。") from exc
     else:
-        output.write_bytes(translate_text(source.read_bytes(), extension, translator))
+        output.write_bytes(render(source.read_bytes(), extension))
     if not translator.count:
         raise PaperError("此文件没有成功翻译的英文文本。图片、公式和代码中的内容会保留原样。")
     progress(status, stage="已生成同格式译文", percent=100, retained=translator.retained)

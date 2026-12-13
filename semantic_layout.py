@@ -143,13 +143,15 @@ def fit(page_rect, rect, text, font, size, label_unit):
     return None
 
 
-def prepare(source, working: Path, font_folder: Path, translate):
+def prepare(source, working: Path, font_folder: Path, translate, report=None):
     fonts = [pdf.Font(fontfile=str(font_folder / f"SourceHanSansCN-{weight}.ttf"))
              for weight in ("Regular", "Bold")]
     replacements = []
     cache = {}
     with pdf.open(source) as document:
         for index, page in enumerate(document):
+            if report:
+                report(index + 1, len(document))
             if page.rotation or any(page.annots(types=(pdf.PDF_ANNOT_REDACT,))):
                 continue
             links = [item["from"] for item in page.get_links()]

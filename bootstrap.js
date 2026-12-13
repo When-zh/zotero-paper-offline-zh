@@ -92,7 +92,7 @@ function candidates(item) {
 
 function attachName(source) {
   const format = formatFor(source);
-  const revision = format === "pdf" ? "-r2" : "";
+  const revision = format === "pdf" ? "-r3" : "";
   return `paper-zh-${source.key}${revision}.${format}`;
 }
 
@@ -210,7 +210,7 @@ async function activate(source, initiatingWindow) {
     return;
   }
   const format = formatFor(source);
-  const task = { source, running: true, status: "正在检查文档…", title: titleFor(source) };
+  const task = { source, started: Date.now(), running: true, status: "正在检查文档…", title: titleFor(source) };
   job = task;
   view?.update();
   let folder;
@@ -243,9 +243,10 @@ async function activate(source, initiatingWindow) {
     publish(task, { status: "正在读取原文…" });
     timer = setInterval(async () => {
       const { stage, percent } = await readState(status);
+      const elapsed = Math.floor((Date.now() - task.started) / 1000);
       if (!task.canceled && !task.saving && task.running && stage &&
-          (stage !== task.status || percent !== task.percent)) {
-        publish(task, { status: stage, percent });
+          (stage !== task.status || percent !== task.percent || elapsed !== task.elapsed)) {
+        publish(task, { status: stage, percent, elapsed });
       }
     }, 650);
     const { exitCode } = await spawn(task, engine, [input, output, status]);

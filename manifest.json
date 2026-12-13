@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "论文离线译",
-  "version": "3.1.1",
-  "description": "在 Zotero 中离线翻译 PDF、Office、EPUB 和常见文档，保留 PDF 版式并另存中文译文。",
+  "version": "3.1.4",
+  "description": "在 Zotero 中离线翻译英文论文和文档。PDF 尽量保留分栏、图表与公式，Office、EPUB 等同格式另存为中文附件。无需 API 密钥。",
   "author": "When-zh",
   "applications": {
     "zotero": {

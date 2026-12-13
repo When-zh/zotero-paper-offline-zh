@@ -107,8 +107,10 @@ function createView(api) {
     const status = node(doc, "p", "pzq-status");
     status.setAttribute("role", "status");
     const progress = node(doc, "progress", "pzq-progress");
-    progress.setAttribute("aria-label", "整篇翻译进度");
+    progress.setAttribute("aria-label", "当前阶段进度");
     progress.hidden = true;
+    const timing = node(doc, "div", "pzq-status");
+    timing.hidden = true;
     const choices = node(doc, "div", "pzq-choices");
     const actions = node(doc, "div", "pzq-actions");
     const stopTask = node(doc, "button", null, "取消翻译");
@@ -116,8 +118,8 @@ function createView(api) {
     const chooseAnother = node(doc, "button", null, "换一份文档");
     const result = node(doc, "button", "pzq-primary", "打开译文");
     actions.append(stopTask, chooseAnother, retry, result);
-    panel.append(header, detail, status, progress, choices, actions);
-    const surface = { trigger, panel, detail, status, progress, choices, stopTask, retry, chooseAnother, result, selection, libraryAnchor, readerAnchor };
+    panel.append(header, detail, status, progress, timing, choices, actions);
+    const surface = { trigger, panel, detail, status, progress, timing, choices, stopTask, retry, chooseAnother, result, selection, libraryAnchor, readerAnchor };
     surfaces.set(doc, surface);
 
     trigger.addEventListener("click", () => {
@@ -172,14 +174,20 @@ function createView(api) {
   }
 
   function updateSurface(surface) {
-    const { trigger, detail, status, progress, choices, stopTask, retry, chooseAnother, result } = surface;
+    const { trigger, detail, status, progress, timing, choices, stopTask, retry, chooseAnother, result } = surface;
     const task = api.getJob();
     const selected = surface.selection()[0];
     const translated = sourceKey(selected);
     trigger.textContent = task?.running
       ? (Number.isFinite(task.percent) ? `翻译 ${task.percent}%` : "翻译中…")
-      : translated ? "查看原文" : "精校翻译";
+      : translated ? "查看原文" : "翻译文档";
     choices.replaceChildren();
+    timing.hidden = !task?.running || !task.elapsed || Boolean(surface.items);
+    if (!timing.hidden) {
+      const minutes = Math.floor(task.elapsed / 60);
+      const seconds = String(task.elapsed % 60).padStart(2, "0");
+      timing.textContent = "已用时 " + minutes + ":" + seconds + " · 可收起面板继续阅读";
+    }
     if (surface.items) {
       detail.textContent = "";
       status.textContent = surface.items.length ? "选择要翻译的文档"
