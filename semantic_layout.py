@@ -1,6 +1,7 @@
 """Translate compact text boxes as whole units and retain their PDF geometry."""
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -143,12 +144,12 @@ def fit(page_rect, rect, text, font, size, label_unit):
     return None
 
 
-def prepare(source, working: Path, font_folder: Path, translate, report=None):
+def prepare(source, working: Path, font_folder: Path, translate, report=None, workers=1):
     fonts = [pdf.Font(fontfile=str(font_folder / f"SourceHanSansCN-{weight}.ttf"))
              for weight in ("Regular", "Bold")]
     replacements = []
     cache = {}
-    with pdf.open(source) as document:
+    with pdf.open(source) as document, ThreadPoolExecutor(max_workers=workers) as pool:
         for index, page in enumerate(document):
             if report:
                 report(index + 1, len(document))
@@ -174,6 +175,8 @@ def prepare(source, working: Path, font_folder: Path, translate, report=None):
                     page.add_redact_annot(strip, fill=False, cross_out=False)
                 title_strips.extend(strips)
                 replacements.append(Replacement(index, writer, color))
+            # Only strings cross thread boundaries. MuPDF edits stay sequential.
+            ready = []
             for lines, label_unit, context in units(page):
                 rects = [rect for rect, _, _ in lines]
                 if any(rect.intersects(region) for rect in rects for region in links + title_strips):
@@ -181,8 +184,11 @@ def prepare(source, working: Path, font_folder: Path, translate, report=None):
                 text = " ".join(text for _, text, _ in lines)
                 key = (text, label_unit, context)
                 if key not in cache:
-                    cache[key] = translate(text, label_unit=label_unit, context=context)
-                rendered = cache[key]
+                    cache[key] = pool.submit(translate, text, label_unit=label_unit, context=context)
+                ready.append((lines, rects, key))
+            for lines, rects, key in ready:
+                text, label_unit, context = key
+                rendered = cache[key].result()
                 if rendered == text:
                     continue
                 area = pdf.Rect(rects[0])

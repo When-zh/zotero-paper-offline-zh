@@ -92,7 +92,7 @@ function candidates(item) {
 
 function attachName(source) {
   const format = formatFor(source);
-  const revision = format === "pdf" ? "-r3" : "";
+  const revision = "-r4";
   return `paper-zh-${source.key}${revision}.${format}`;
 }
 
@@ -108,7 +108,7 @@ function findResult(source) {
       .find(item => !item.deleted && item.isFileAttachment()
         && item.attachmentFilename === attachName(source) && item.getField("title").startsWith(qualityTitle));
   }
-  const key = Zotero.Prefs.get(`extensions.${pluginID}.layoutResult.${source.libraryID}.${source.key}`, true);
+  const key = Zotero.Prefs.get(`extensions.${pluginID}.layoutResult320.${source.libraryID}.${source.key}`, true);
   if (!key) return null;
   const item = Zotero.Items.getByLibraryAndKey(source.libraryID, key);
   return item && !item.deleted && item.attachmentFilename === attachName(source) ? item : null;
@@ -159,7 +159,12 @@ async function prepareRuntime() {
       } catch (error) {
         throw new Error(`Unable to unpack ${entry}: ${error}`, { cause: error });
       }
-      if (++index % 24 === 0) await Zotero.Promise.delay(1);
+      if (++index % 24 === 0) {
+        if (index % 240 === 0 && job?.running && !job.canceled) {
+          publish(job, { status: "首次准备组件 · 已解包 " + index + " 个文件" });
+        }
+        await Zotero.Promise.delay(1);
+      }
     }
   } finally {
     reader.close();
@@ -280,13 +285,15 @@ async function activate(source, initiatingWindow) {
       contentType: formats[format]
     });
     if (!source.parentItemID) {
-      Zotero.Prefs.set(`extensions.${pluginID}.layoutResult.${source.libraryID}.${source.key}`, result.key, true);
+      Zotero.Prefs.set(`extensions.${pluginID}.layoutResult320.${source.libraryID}.${source.key}`, result.key, true);
     }
-    const { retained } = await readState(status);
-    const finished = retained > 0 ? `译文已保存，${retained} 个文本块保留原文。` : "译文已保存";
-    publish(task, { running: false, saving: false, result, status: finished });
+    const { retained, reviewPages = [], blocks } = await readState(status);
+    const finished = reviewPages.length ? "译文已保存，部分页面可能仍有英文。" : retained > 0 ? `译文已保存，${retained} 个文本块保留原文。` : "译文已保存";
+    publish(task, { running: false, saving: false, result, status: finished, retained, reviewPages, blocks,
+      elapsed: Math.floor((Date.now() - task.started) / 1000) });
     const main = Zotero.getMainWindow();
-    if (main && view?.canOpenResult(initiatingWindow, source)) {
+    if (main && view?.canOpenResult(initiatingWindow, source) &&
+        ((!reviewPages.length && !retained) || initiatingWindow.panel.hidden)) {
       view.closePanels();
       await openAttachment(result);
     }

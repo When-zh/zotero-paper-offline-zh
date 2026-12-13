@@ -31,14 +31,14 @@ ODF_TEXT = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
 HTML_SKIP = {"script", "style", "code", "pre", "math", "svg", "textarea", "template"}
 LEXICAL = re.compile(r"[A-Za-z]{2,}")
 IDENTIFIER = re.compile(r"[A-Z]{2,8}(?:[-_][A-Z0-9]+)*|[a-zA-Z]+[_/][\w/.-]+")
-STATUS = {"yes", "no", "open", "closed", "enabled", "disabled", "pass", "fail"}
+STATUS = {"abstract", "summary", "methods", "results", "findings", "keywords", "appendix", "median", "mean", "true", "false", "humidity", "yes", "no", "open", "closed", "enabled", "disabled", "pass", "fail"}
 
 
 class Translator:
     def __init__(self, run, status):
         self.run = run
         self.status = status
-        self.count = self.retained = 0
+        self.count = self.retained = self.processed = 0
         self.cache = {}
 
     def __call__(self, text):
@@ -65,15 +65,18 @@ class Translator:
                     value = self.run(model_input, label_unit=len(plain.split()) <= 3) if LEXICAL.search(plain) else plain
                     if value == model_input:
                         value = plain
+                    self.processed += 1
                     if value != plain:
                         self.count += 1
+                        if re.search(r"(?:\b[A-Za-z]{2,}\s+){5}[A-Za-z]{2,}", value):
+                            self.retained += 1
                     elif len(plain.split()) >= 2:
                         self.retained += 1
                     translated.append(chunk[:len(chunk)-len(chunk.lstrip())] + value +
                                       chunk[len(chunk.rstrip()):] if plain else chunk)
                 parts.append("".join(translated))
             self.cache[core] = "".join(parts)
-            done = self.count + self.retained
+            done = self.processed
             if self.status and done and done % 5 == 0:
                 progress(self.status, stage=f"正在翻译文档 · 已处理 {done} 个文本块")
         return lead + self.cache[core] + tail
@@ -353,7 +356,7 @@ def translate_document(source: Path, output: Path, status: Path, run, workers=1,
             def infer(key):
                 return run(key[0], label_unit=key[1])
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                keys = list(requests)
+                keys = sorted(requests, key=lambda key: -len(key[0]))
                 for offset in range(0, len(keys), 48):
                     batch = keys[offset:offset+48]
                     for done, _ in enumerate(pool.map(infer, batch), offset+1):

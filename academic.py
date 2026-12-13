@@ -2,7 +2,7 @@
 
 import asyncio
 from decimal import Decimal
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from threading import Lock
 
 
@@ -217,13 +217,13 @@ BROKEN_MARKUP = re.compile(
 NUMBER = re.compile(r"(?<![A-Za-z0-9])[-−+]?\d+(?:,\d{3})*(?:\.\d+)?(?:\s*[%％]|[kKMB](?![A-Za-z0-9]))?")
 SI_UNIT = r"(?:ppm|ppb|ppt|°\s*[CF]|%|％|[µμncmkMG]?(?:m|g|L|s|Pa|Hz|mol|J|W|V|A|N|eV)|dB|K)"
 MEASUREMENT_ONLY = re.compile(rf"^(?:\s*[+−-]?\d+(?:,\d{{3}})*(?:\.\d+)?\s*{SI_UNIT}\s*)+$")
-FIXED_LABELS = {"yes": "是", "no": "否", "keep closed": "保持关闭", "keep open": "保持开启"}
+FIXED_LABELS = {"enabled":"已启用", "disabled":"已禁用", "true":"真", "false":"假", "temperature":"温度", "humidity":"湿度", "mean":"均值", "median":"中位数", "standard deviation":"标准差", "sample size":"样本量", "yes": "是", "no": "否", "keep closed": "保持关闭", "keep open": "保持开启"}
 ACOUSTIC_CONTEXT = re.compile(r"\b(?:audio|sound|sounds|acoustic|recording|recordings)\b")
 PHYSICAL_CONTROL = re.compile(r"\b(?:roof|door|window|valve|lid|hatch|shutter|gate)\b", re.I)
 HEADING = re.compile(r"(?P<left>(?:<b\d+>)*)(?P<number>(?:\d+(?:\.\d+)*\.?\s+)?)(?P<label>[A-Za-z ]+)(?P<right>(?:</b\d+>)*)")
 RUN_IN_HEADINGS = ("abstract", "introduction", "background", "methods", "results",
                    "discussion", "conclusion", "conclusions", "keywords")
-RUN_IN_LABELS = {**HEADINGS, "methods": "方法", "keywords": "关键词"}
+RUN_IN_LABELS = {**HEADINGS, "summary":"总结","materials and methods":"材料与方法","data availability":"数据可用性","supplementary material":"补充材料","findings":"研究发现","objectives":"研究目标","acknowledgements":"致谢","references":"参考文献","appendix":"附录", "methods": "方法", "keywords": "关键词"}
 COMPACT_HEADINGS = {word.replace(" ", ""): label for word, label in RUN_IN_LABELS.items()}
 INLINE_HEADING = re.compile(
     r"(?P<left>(?:<b\d+>)*)\s*(?P<label>"
@@ -233,6 +233,57 @@ INLINE_HEADING = re.compile(
 EXACT_TERMS = {"oceanography": "海洋学", "oceanographer": "海洋学家", "oceanographers": "海洋学家"}
 SENTENCE_BREAK = re.compile(r"(?<!\b[A-Za-z]\.)(?<!\bet al\.)(?<!\bFig\.)(?<=[.!?])\s+(?=[A-Z])")
 
+
+# A numbered caption is independent of its prose. Keep the number out of
+# inference, so identical captions can share an exact, document-local result.
+CAPTION = re.compile(r"^(Figure|Fig\.|Table|Equation|Eq\.|Appendix|Section|Site|Step|Experiment|Example|Algorithm|Chapter|Panel|Case|Sample|Group)\s+(\d+(?:\.\d+)*[a-zA-Z]?)(?:[.:]\s+|\s+[–—]\s+)(?=[A-Z])", re.I)
+CAPTION_ZH = dict(zip("figure fig. table equation eq. appendix section site step experiment example algorithm chapter panel case sample group".split(),
+                       "图 图 表 公式 公式 附录 节 站点 步骤 实验 示例 算法 章 分图 案例 样本 组".split()))
+ENGLISH_RUN = re.compile(r"(?<![A-Za-z])(?:[A-Za-z]{2,}[\s,;:–—-]+){5,}[A-Za-z]{2,}\b")
+RELATION = re.compile(r"(?:<=|>=|[<>=≤≥])\s*[+−-]?\d+(?:\.\d+)?")
+UNIT_PAIR = re.compile(r"(?<![A-Za-z0-9])(\d+(?:\.\d+)?)\s*(°\s*[CF]|ppm|ppb|[kMG]?Hz|[munμµ]?mol|[munμµ]?g|kg|[cmk]?m|mL|[kM]?Pa)(?![a-zA-Z])")
+def consistent(source, value):
+    def relations(x):
+        x=x.replace("−","-").replace("<=","≤").replace(">=","≥")
+        return Counter(re.sub(r"\s+","",v) for v in RELATION.findall(MARKERS.sub("",x)))
+    def units(x):
+        for word,unit in (("摄氏度","°C"),("毫米","mm"),("厘米","cm"),("千米","km"),("千克","kg"),("毫克","mg"),("毫升","mL"),("千帕","kPa"),("赫兹","Hz"),("克","g"),("米","m")):
+            x=re.sub(r"(?<=\d)\s*"+word,unit,x)
+        return Counter((n,re.sub(r"\s+","",u).replace("µ","μ")) for n,u in UNIT_PAIR.findall(x))
+    if not same_measurements(source,value) or relations(source)!=relations(value):
+        return False
+    if UNIT_PAIR.search(source) and units(source)-units(value):
+        return False
+    if re.search(r"\b(?:did|do|does|was|were|is|are|can|could|would|should|will|has|have)\s+not\b(?!\s+only)|\b(?:never|cannot|no significant|no evidence)\b",source,re.I):
+        if not re.search(r"[无未没不非否难]|缺乏",value):
+            return False
+    return True
+
+def suspect(source, value):
+    # Reject conspicuously truncated translations and leftover English prose.
+    words = re.findall(r"\b[a-z]{2,}\b", source)
+    if len(words) < 4:
+        return False
+    if len(words) >= 16 and len(re.findall(r"[\u3400-\u9fff]",value)) < len(words)//3:
+        return True
+    return any(len(re.findall(r"\b[a-z]{2,}\b",m[0])) >= 4 and m[0] in source
+               for m in ENGLISH_RUN.finditer(value))
+
+def review_pages(path):
+    import pymupdf
+    pages=[]
+    with pymupdf.open(path) as pdf:
+        for page in pdf:
+            # Report candidates, never erase figures, references or embedded code.
+            for block in page.get_text("blocks"):
+                if block[6] != 0:
+                    continue
+                line = " ".join(block[4].replace("-\n","").split())
+                if any(len(re.findall(r"\b[a-z]{2,}\b",m[0])) >= 5
+                       for m in ENGLISH_RUN.finditer(line)):
+                    pages.append(page.number+1)
+                    break
+    return pages
 
 def paragraph_chunks(text):
     sentences = SENTENCE_BREAK.split(text)
@@ -382,6 +433,13 @@ def pdf_translate(engine, text):
 
     if result != text and intact(result):
         return lead + result
+    # A single styled span covering the full text is safe to strip and
+    # restore. Embedded styles cannot be reassigned to arbitrary Chinese words.
+    wrapper = re.fullmatch(r"(<b(\d+)>)([^<>]+)(</b\2>)", text)
+    if wrapper and len(wrapper[3].split()) >= 2:
+        inner = engine.translate(wrapper[3])
+        if inner != wrapper[3] and not PDF_TAG.search(inner) and consistent(wrapper[3],inner):
+            return lead + wrapper[1] + inner + wrapper[4]
     # Formula placeholders look like HTML to a language model. Retry with
     # unambiguous identifiers, then restore the original tokens in order.
     if "ZQVAR" not in text and not any(tag.startswith("</") for tag in tags):
@@ -398,12 +456,15 @@ def pdf_translate(engine, text):
                 return lead + retry
     # Isolate a failed formula sentence so other complete sentences can translate.
     parts = SENTENCE_BREAK.split(text)
-    if 1 < len(parts) <= 12 and not any(tag.startswith("</") for tag in tags):
+    if 1 < len(parts) <= 12 and all(
+            Counter(re.findall(r"<b(\d+)>",part)) >= Counter(re.findall(r"</b(\d+)>",part)) for part in parts
+    ) and not any("</" + tag[1:] in text and "</" + tag[1:] not in part
+                  for part in parts for tag in PDF_TAG.findall(part) if not tag.startswith("</")):
         fragments = []
         for part in parts:
             value = engine.translate(part)
             fragments.append(value if Counter(PDF_TAG.findall(value)) == Counter(PDF_TAG.findall(part)) else part)
-        if fragments != parts and measurements(" ".join(fragments)) == measurements(text):
+        if fragments != parts and consistent(text, " ".join(fragments)):
             return lead + " ".join(fragments)
     return original
 
@@ -460,6 +521,14 @@ class Inference:
 
     def _translate(self, text, label_unit, context, preceding):
         plain = text.strip()
+        caption = CAPTION.match(plain) if not label_unit and preceding is None else None
+        if caption:
+            rest = plain[caption.end():]
+            result = self.translate(rest, context=context)
+            if result != rest:
+                kind=CAPTION_ZH[caption[1].lower()]
+                head = ("第" + caption[2] + kind if kind in ("章","节") else kind + " " + caption[2])
+                return head + "：" + result
         if plain.casefold() in EXACT_TERMS:
             return EXACT_TERMS[plain.casefold()]
         if MEASUREMENT_ONLY.fullmatch(plain):
@@ -540,6 +609,10 @@ class Inference:
             notes.append("以下专有名称保留原文拼写和大小写：" + "、".join(names))
         if glossary:
             notes.append(f"术语参考：\n{glossary}")
+        if PDF_TAG.search(body) and "</b" not in body:
+            notes.append("每个 <b数字> 代表一个数学符号。保留标记，在中文中紧跟它所指的名词，勿在前后重复介词。")
+        if re.search(r"\bcosts?\b",lowered) and re.search(r"\d(?:x|×|-fold)\b",lowered) and re.search(r"sav|reduc|decreas",lowered):
+            notes.append("若原文表示成本降低的倍数，保留原来的数字，写为成本节约倍数达N倍，不可写减少了N倍。")
         mode = ("译文为简短表头或状态标签，保留原意。" if label_unit
                 else "按完整句意组织中文，核对主语、动作发出者与承受者，准确保留因果方向、否定、条件、比较和指代。")
         instruction = (
@@ -550,16 +623,17 @@ class Inference:
         for attempt in range(2):
             guidance = "\n".join(notes) + "\n\n" if notes else ""
             if attempt:
-                guidance += "逐句核对，每个数值及符号都必须保留。\n"
+                guidance += "请完整翻译每句话，不省略任何分句。保留数值、单位缩写、不等号及正负号。\n"
                 if protected:
                     guidance += "逐字保留下列占位符：" + json.dumps(protected, ensure_ascii=False) + "\n"
-            prompt_body = body
+            prompt_body = (re.sub(r"(?<=[a-zA-Z])(?=<b\d+>)|(?<=\>)(?=[a-zA-Z])", " ", body)
+                           if PDF_TAG.search(body) and "</b" not in body else body)
             aliases = {}
             if attempt and names and "ZXNAME" not in scope:
                 aliases = {name: f"ZXNAME{i}Z" for i, name in enumerate(names)}
                 prompt_body = match_name.sub(lambda m: aliases[m[0]], body)
                 guidance += "专名已编码，逐字保留所有 ZXNAME 编码。\n"
-            request = guidance + instruction + "\n" + prompt_body
+            request = instruction + "\n" + guidance + ("待译原文：\n" if guidance else "") + prompt_body
             response = self.call("/v1/chat/completions", {
                 "messages": [{"role": "user", "content": request}],
                 "temperature": 0 if attempt == 0 else 0.25,
@@ -584,8 +658,21 @@ class Inference:
                     and not BROKEN_MARKUP.search(MARKERS.sub("", value))
                     and value.count("→") == body.count("→")
                     and sorted(MARKERS.findall(value)) == sorted(protected)
-                    and same_measurements(body, value)):
+                    and consistent(body, value) and not suspect(body, value)):
                 return prefix + value
+        # One bounded recovery pass. A malformed sentence must not cancel
+        # adjacent sentences. Never split a style span across boundaries.
+        if preceding is None and not label_unit and "</b" not in body and not PDF_TAG.search(body):
+            parts = SENTENCE_BREAK.split(body)
+            if 1 < len(parts) <= 12:
+                fixed = []
+                for i,part in enumerate(parts):
+                    piece = self.translate(part, context=context, preceding=parts[i-1][-160:] if i else "")
+                    fixed.append(piece)
+                joined = " ".join(fixed)
+                if (fixed != parts and consistent(body, joined)
+                        and Counter(MARKERS.findall(joined)) == Counter(protected)):
+                    return prefix + joined
         return text
 
 
@@ -730,7 +817,7 @@ async def translate_layout(source, output, status, translator, *, semantic=False
             progress(status, stage="正在按完整句和表格单元整理原文…")
             layout_source, replacements = prepare(
                 source, Path(working), Path(os.environ["PAPER_ZH_LAYOUT_CACHE"]) / "fonts", translator,
-                report=lambda page, total: progress(status, stage=f"正在整理标题和表格 · 第 {page} / {total} 页")
+                workers=workers, report=lambda page, total: progress(status, stage=f"正在整理标题和表格 · 第 {page} / {total} 页")
             )
         config = TranslationConfig(
             translator=adapter, input_file=layout_source, lang_in="en", lang_out="zh-CN",
@@ -764,7 +851,10 @@ async def translate_layout(source, output, status, translator, *, semantic=False
                     verify_layout(source, output)
                 else:
                     shutil.copyfile(rendered, output)
-                progress(status, stage="原版式译文已生成", percent=100, retained=adapter.retained)
+                progress(status, stage="正在检查译文中的连续英文…", percent=99)
+                pages = review_pages(output)
+                progress(status, stage="原版式译文已生成", percent=100, retained=adapter.retained,
+                         reviewPages=pages, blocks=adapter.completed)
                 return
         raise RuntimeError("Layout engine exited without a result")
 
@@ -822,7 +912,13 @@ def main(source, output, status, root, quick=False):
         return
     model = prepare_model(resources, status)
     progress(status, stage="正在加载离线学术模型…")
-    with local_inference(root, model, status.parent) as engine:
+    # Load heavy layout imports while the separate model process starts.
+    def preload():
+        from babeldoc.format.pdf.high_level import async_translate
+    with ThreadPoolExecutor(max_workers=1) as loader, ExitStack() as resources_stack:
+        imports = loader.submit(preload)
+        engine = resources_stack.enter_context(local_inference(root, model, status.parent))
+        imports.result()
         engine.spaces = spaces
         engine.declared = frozenset(sorted(declared)[:512])
         engine.document_context = title

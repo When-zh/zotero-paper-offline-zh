@@ -1,4 +1,4 @@
-"""Rebuild the 3.1.4 XPI using the verified Windows runtime from 3.1.1."""
+"""Rebuild the 3.2.1 XPI using the verified Windows runtime from 3.1.1."""
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 import hashlib
@@ -21,7 +21,7 @@ def build(base, output):
     if digest(base) != BASE_SHA:
         raise ValueError("Unexpected base release")
     output.mkdir(exist_ok=True, parents=True)
-    target = output / "paper-zh-offline-3.1.4.xpi"
+    target = output / "paper-zh-offline-3.2.1.xpi"
     with ZipFile(base) as old, ZipFile(target, "w") as new:
         entries = old.infolist()
         if not set(FILES).issubset(old.namelist()):
@@ -43,8 +43,12 @@ def build(base, output):
             item.create_system = 3
             data = (ROOT / Path(name).name).read_text(encoding="utf-8-sig").encode("utf-8")
             new.writestr(item, data)
+        for size in (48,96):
+            icon = ZipInfo(f"icon-{size}.png", (2026, 12, 13, 0, 0, 0))
+            icon.create_system = 3
+            new.writestr(icon, (ROOT / icon.filename).read_bytes())
     with ZipFile(target) as app:
-        if app.testzip() or json.loads(app.read("manifest.json"))["version"] != "3.1.4":
+        if app.testzip() or json.loads(app.read("manifest.json"))["version"] != "3.2.1":
             raise ValueError("Invalid XPI")
     print(digest(target), target.name)
 
