@@ -48,6 +48,10 @@ function onMainWindowLoad({ window }) {
   view?.mountLibrary(window);
 }
 
+function onLibraryViewLoad({ window }) {
+  view?.mountLibrary(window);
+}
+
 function onMainWindowUnload({ window }) {
   view?.unmount(window.document);
 }
@@ -75,11 +79,13 @@ function sourceKey(item) {
   return /^paper-zh-(?:layout-)?([A-Z0-9]{8})(?:-r\d+)?\.[a-z0-9]+$/i.exec(item.attachmentFilename)?.[1];
 }
 
-async function openAttachment(item) {
+async function openAttachment(item, surface) {
+  const owner = surface?.trigger?.ownerDocument?.defaultView;
+  const win = owner && !owner.closed ? owner : Zotero.getMainWindow();
   if (item.isPDFAttachment() || formatFor(item) === "epub") {
-    await Zotero.Reader.open(item.id);
+    await Zotero.Reader.open(item.id, undefined, { window: win });
   } else {
-    const pane = Zotero.getMainWindow()?.ZoteroPane;
+    const pane = win?.ZoteroPane;
     if (pane) await pane.viewAttachment(item.id);
   }
 }
@@ -211,7 +217,7 @@ async function activate(source, initiatingWindow) {
   if (!isSource(source)) {
     const key = sourceKey(source);
     const original = key && Zotero.Items.getByLibraryAndKey(source.libraryID, key);
-    if (isSource(original)) await openAttachment(original);
+    if (isSource(original)) await openAttachment(original, initiatingWindow);
     return;
   }
   const format = formatFor(source);
@@ -225,7 +231,7 @@ async function activate(source, initiatingWindow) {
     if (existing && await existing.fileExists() && !task.canceled) {
       publish(task, { running: false, result: existing, status: "已找到译文" });
       view?.closePanels();
-      await openAttachment(existing);
+      await openAttachment(existing, initiatingWindow);
       return;
     }
     const library = Zotero.Libraries.get(source.libraryID);
@@ -295,7 +301,7 @@ async function activate(source, initiatingWindow) {
     if (main && view?.canOpenResult(initiatingWindow, source) &&
         ((!reviewPages.length && !retained) || initiatingWindow.panel.hidden)) {
       view.closePanels();
-      await openAttachment(result);
+      await openAttachment(result, initiatingWindow);
     }
   } catch (error) {
     if (!stopped && !task.canceled) {

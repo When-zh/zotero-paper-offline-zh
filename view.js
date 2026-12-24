@@ -71,8 +71,8 @@ function createView(api) {
     styles.set(doc, sheet);
   }
 
-  function openResult(item) {
-    if (item?.id) openAttachment(item).catch(api.logError);
+  function openResult(item, surface) {
+    if (item?.id) openAttachment(item, surface).catch(api.logError);
   }
 
   function setPanel(surface, open) {
@@ -106,7 +106,7 @@ function createView(api) {
   }
 
   function mount(doc, selection, libraryAnchor, readerAnchor) {
-    if (surfaces.has(doc)) return;
+    if (surfaces.has(doc)) return syncTab(surfaces.get(doc));
     applyStyles(doc);
     const trigger = node(doc, "button", "pzq-control", "精校翻译");
 
@@ -189,7 +189,7 @@ function createView(api) {
       const source = api.getJob()?.source;
       if (source) launch(surface, source);
     });
-    result.addEventListener("click", () => openResult(api.getJob()?.result));
+    result.addEventListener("click", () => openResult(api.getJob()?.result, surface));
     const outside = event => {
       if (!panel.hidden && !panel.contains(event.target) && !trigger.contains(event.target)) setPanel(surface, false);
     };
@@ -234,7 +234,10 @@ function createView(api) {
     };
     const bind = () => {
       if (disposed || win.closed) return;
-      const next = win.ZoteroPane?.itemsView;
+      const pane = win.ZoteroPane;
+      const next = pane?.getLibraryView
+        ? pane.getLibraryView(activeTab(win)?.id)?.itemsView
+        : pane?.itemsView;
       if (next !== tree) {
         detach();
         tree = next;
@@ -242,11 +245,11 @@ function createView(api) {
         tree?.onRefresh?.addListener?.(refresh);
       }
       // Startup may precede the item tree. Poll only on hosts without events.
-      if (!tree?.onSelect?.addListener && win.setTimeout) {
-        timer = win.setTimeout(() => { bind(); refresh(); }, 400);
+      if (!tree?.onSelect?.addListener && win.setTimeout && timer == null && !win.ZoteroPane?.getLibraryView) {
+        timer = win.setTimeout(() => { win.clearTimeout(timer); timer = null; bind(); refresh(); }, 400);
       }
     };
-    bind();
+    surface.bind = bind;
     return () => {
       disposed = true;
       if (timer != null) win.clearTimeout(timer);
@@ -334,7 +337,17 @@ function createView(api) {
     const { trigger, libraryAnchor, readerAnchor } = surface;
     const tab = activeTab(trigger.ownerDocument.defaultView);
     const inLibrary = !tab || tab.type === "library";
-    const anchor = inLibrary ? libraryAnchor : readerAnchor;
+    const pane = trigger.ownerDocument.defaultView.ZoteroPane;
+    surface.bind();
+    // In Zotero 11 each library tab owns a toolbar with suffixed IDs.
+    const anchor = inLibrary && pane?.getLibraryView
+      ? pane.getLibraryView(tab?.id)?.getElement("zotero-tb-note-add")
+      : inLibrary ? libraryAnchor : readerAnchor;
+    if (!anchor) {
+      trigger.hidden = true;
+      if (!surface.panel.hidden) setPanel(surface, false);
+      return;
+    }
     if (trigger.previousElementSibling !== anchor) anchor.after(trigger);
     trigger.id = inLibrary ? "paper-zh-quality-library-button" : "paper-zh-quality-reader-button";
     trigger.hidden = !inLibrary && !["pdf", "epub"].includes(tab.subType);
@@ -373,10 +386,14 @@ function createView(api) {
       const doc = window.document;
       const libraryAnchor = doc.getElementById("zotero-tb-note-add");
       const readerAnchor = doc.getElementById("zotero-tb-tabs-menu");
-      if (!libraryAnchor || !readerAnchor) return;
+      if (!readerAnchor) return;
       mount(doc, () => {
         const tab = activeTab(window);
-        if (!tab || tab.type === "library") return window.ZoteroPane?.getSelectedItems?.() || [];
+        if (!tab || tab.type === "library") {
+          const pane = window.ZoteroPane;
+          if (pane?.getLibraryView) return pane.getLibraryView(tab?.id)?.itemsView?.getSelectedItems() || [];
+          return pane?.getSelectedItems?.() || [];
+        }
         const item = tab.data?.itemID && Zotero.Items.get(tab.data.itemID);
         return item ? [item] : [];
       }, libraryAnchor, readerAnchor);

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "论文离线译",
-  "version": "3.2.1",
+  "version": "3.2.2",
   "description": "在 Zotero 中本地翻译英文 PDF、Office 文档和 EPUB，译文同格式另存。PDF 尽量保留图表与公式，并提示可能漏译的页码。无需 API 密钥。",
   "author": "When-zh",
   "applications": {
@@ -9,7 +9,7 @@
       "id": "paper-zh-quality@local.codex",
       "update_url": "https://raw.githubusercontent.com/When-zh/zotero-paper-offline-zh/main/updates.json",
       "strict_min_version": "8.0",
-      "strict_max_version": "10.*"
+      "strict_max_version": "11.*"
     }
   },
   "homepage_url": "https://github.com/When-zh/zotero-paper-offline-zh",

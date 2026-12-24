@@ -269,6 +269,15 @@ def suspect(source, value):
     return any(len(re.findall(r"\b[a-z]{2,}\b",m[0])) >= 4 and m[0] in source
                for m in ENGLISH_RUN.finditer(value))
 
+def looks_like_citation(text):
+    # Exclude individual bibliographic blocks only. Mixed pages still need review.
+    if not re.match(r"^(?:(?:\[\d+\]|\d+[.)])\s*)?[A-Z][\w’'-]+,?\s+(?:[A-Z]\.|[A-Z]{1,3}\b)", text):
+        return False
+    year = re.search(r"\b(?:19|20)\d{2}[a-z]?\b", text)
+    locator = re.search(r"\b10\.\d{4,9}/\S+|\b\d+\s*[-–]\s*\d+\b|\barXiv:\s*\d{4}\.\d+", text, re.I)
+    return bool(year and locator)
+
+
 def review_pages(path):
     import pymupdf
     pages=[]
@@ -279,6 +288,8 @@ def review_pages(path):
                 if block[6] != 0:
                     continue
                 line = " ".join(block[4].replace("-\n","").split())
+                if looks_like_citation(line):
+                    continue
                 if any(len(re.findall(r"\b[a-z]{2,}\b",m[0])) >= 5
                        for m in ENGLISH_RUN.finditer(line)):
                     pages.append(page.number+1)
