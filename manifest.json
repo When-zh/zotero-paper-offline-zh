@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "论文离线译",
-  "version": "3.2.2",
-  "description": "在 Zotero 中本地翻译英文 PDF、Office 文档和 EPUB，译文同格式另存。PDF 尽量保留图表与公式，并提示可能漏译的页码。无需 API 密钥。",
+  "version": "4.1.0",
+  "description": "中英双向翻译，支持多篇并行和 PDF 悬停对照。默认本地处理正文，可选联网查词、云端加速和智能精校。",
   "author": "When-zh",
   "applications": {
     "zotero": {

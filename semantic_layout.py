@@ -218,3 +218,114 @@ def finish(rendered, output, replacements):
             item.writer.write_text(document[item.index], color=item.color)
         document.subset_fonts()
         document.save(output, garbage=3, deflate=True)
+
+def english_writer(page_rect, box, text, font, size):
+    """Wrap at whitespace only. Try a smaller font before declining the block."""
+    if any(not font.has_glyph(ord(ch)) for ch in text if not ch.isspace()):
+        return None
+    for scale in (1, .95, .9, .85, .8, .75, .7, .65):
+        point = size * scale
+        if point < 6:
+            break
+        rows = []
+        for word in text.split():
+            if rows and font.text_length(rows[-1] + " " + word, fontsize=point) <= box.width:
+                rows[-1] += " " + word
+            else:
+                rows.append(word)
+        step = point * (font.ascender - font.descender)
+        if (not rows or step * len(rows) > box.height
+                or any(font.text_length(row, fontsize=point) > box.width for row in rows)):
+            continue
+        writer = pdf.TextWriter(page_rect)
+        for i, row in enumerate(rows):
+            writer.append((box.x0, box.y0 + font.ascender * point + i * step),
+                          row, font=font, fontsize=point)
+        return writer
+    return None
+
+
+def english_layout(source, output, font_folder, engine, report):
+    """Handle simple horizontal Chinese blocks without reconstructing PDF formula glyphs.
+
+    Keep the input untouched and use the general layout engine for complex documents.
+    """
+    fonts = [pdf.Font(fontfile=str(font_folder / f"NotoSans-{weight}.ttf"))
+             for weight in ("Regular", "Bold")]
+    symbols = pdf.Font(fontfile=str(font_folder / "SourceHanSansCN-Regular.ttf"))
+    with pdf.open(source) as doc:
+        blocks = []
+        for page in doc:
+            report(stage=f"正在分析版面 · 第 {page.number+1} / {len(doc)} 页")
+            if page.rotation or page.first_annot or page.first_widget:
+                return False
+            raw = page.get_text("dict", flags=pdf.TEXTFLAGS_DICT & ~pdf.TEXT_PRESERVE_IMAGES)["blocks"]
+            if len(raw) > 300:
+                return False
+            regions = [pdf.Rect(b["bbox"]) for b in raw]
+            obstacles = [link["from"] for link in page.get_links()]
+            obstacles.extend(pdf.Rect(image["bbox"]) for image in page.get_image_info())
+            obstacles.extend(draw["rect"] + (-.25, -.25, .25, .25) for draw in page.get_drawings())
+            for index, block in enumerate(raw):
+                lines = get_lines(block)
+                if len(lines) != len(block["lines"]):
+                    return False
+                text = " ".join(line[1] for line in lines)
+                if not re.search(r"[㐀-鿿]", text):
+                    continue
+                spans = [span for line in lines for span in line[2]]
+                first = spans[0]
+                if (any(span["flags"] & 1 or span["alpha"] != 255 or
+                        span["color"] != first["color"] or span["font"] != first["font"]
+                        or abs(span["size"] - first["size"]) > .2 for span in spans)
+                        or re.search(r"https?://|\S@\S|\ufffd", text)):
+                    return False
+                box = pdf.Rect(regions[index])
+                other = regions[:index] + regions[index+1:] + obstacles
+                if not page.rect.contains(box) or any(box.intersects(r) for r in other):
+                    return False
+                # Short headings may need extra width to fit a single English word.
+                if box.width < 8 * first["size"]:
+                    for factor in (1.5, 1, .5):
+                        larger = box + (0, 0, factor * box.width, 0)
+                        if page.rect.contains(larger) and not any(larger.intersects(r) for r in other):
+                            box = larger
+                            break
+                # Extend down only into clear space, never into another column.
+                for extra in (2.8, 1.4, .3):
+                    larger = box + (0, 0, 0, extra * first["size"])
+                    if page.rect.contains(larger) and not any(larger.intersects(r) for r in other):
+                        box = larger
+                        break
+                regions[index] = box
+                blocks.append((page.number, lines, text, box, first))
+        if not blocks:
+            return False
+        total = len(blocks)
+        report(stage=f"正在翻译正文 · 已处理 0 / {total} 段", percent=0)
+        changes = {}
+        with ThreadPoolExecutor(max_workers=engine.workers) as pool:
+            for i, value in enumerate(pool.map(engine.translate, (b[2] for b in blocks))):
+                index, lines, text, box, span = blocks[i]
+                if value == text or re.search(r"[㐀-鿿]", value):
+                    return False
+                writer = english_writer(doc[index].rect, box, value, fonts[bool(span["flags"] & 16)], span["size"])
+                if not writer:
+                    writer = english_writer(doc[index].rect, box, value, symbols, span["size"])
+                if not writer:
+                    return False
+                changes.setdefault(index, []).append((lines, writer, pdf.sRGB_to_pdf(span["color"])))
+                report(stage=f"正在翻译正文 · 已处理 {i+1} / {total} 段", percent=(i+1)*100//total)
+        for index, items in changes.items():
+            report(stage=f"正在排版译文 · 第 {index+1} / {len(doc)} 页")
+            page = doc[index]
+            for lines, _, _ in items:
+                for rect, _, _ in lines:
+                    page.add_redact_annot(rect, fill=False, cross_out=False)
+            page.apply_redactions(images=0, graphics=0, text=0)
+            for _, writer, color in items:
+                writer.write_text(page, color=color)
+        report(stage="正在保存 PDF…")
+        doc.subset_fonts()
+        doc.save(output, garbage=3, deflate=True)
+        return total

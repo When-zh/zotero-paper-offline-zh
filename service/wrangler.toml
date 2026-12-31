@@ -1,0 +1,27 @@
+name = "paper-zh-translate"
+main = "public.mjs"
+preview_urls = false
+compatibility_date = "2026-01-01"
+[observability]
+enabled = false
+
+[vars]
+FREE_TIER_CONFIRMED = "no"
+PLUS_CONFIRMED = "no"
+LITE_CONFIRMED = "no"
+DAILY_CHARS_PER_MODEL = "0"
+TOTAL_CHARS_PER_MODEL = "0"
+BUDGET_END_UTC = ""
+
+[[durable_objects.bindings]]
+name = "MODEL_BUDGET"
+class_name = "ModelBudget"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ModelBudget"]
+
+[[ratelimits]]
+name = "REQUESTS"
+namespace_id = "410"
+simple = { limit = 30, period = 60 }

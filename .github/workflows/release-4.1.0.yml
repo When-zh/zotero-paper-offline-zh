@@ -1,0 +1,36 @@
+name: Draft Paper Offline Translate 4.1.0
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -p 'test_*.py'
+          node test_bootstrap.cjs
+          node --check view.js
+          node service/test.mjs
+          node service/test-budget.mjs
+          node service/test-metrics.mjs
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v3.2.2/paper-zh-offline-3.2.2.xpi" -o "$RUNNER_TEMP/base.xpi"
+          python3 build_release.py "$RUNNER_TEMP/base.xpi" dist https://paper-zh-test.paper-zh-lab-4zhk7g.workers.dev/translate
+          git archive --format=zip -o dist/paper-zh-offline-4.1.0-source.zip HEAD
+          cd dist
+          echo '021186b48a59e52e33cf02089ca0a9a18f6a09305bcb0da25d248efea588f328  paper-zh-offline-4.1.0.xpi' | sha256sum -c
+          sha256sum *.xpi *.zip > SHA256SUMS.txt
+      - name: Stage verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create v4.1.0 dist/* --draft --target "$GITHUB_SHA" --title "论文离线译 4.1.0 新年版 · 多篇并行、中英互译与悬停对照" --notes-file RELEASE.md
+          gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name=="v4.1.0" and .draft) | .assets[] | select(.name=="paper-zh-offline-4.1.0.xpi") | .digest' | grep -Fx 'sha256:021186b48a59e52e33cf02089ca0a9a18f6a09305bcb0da25d248efea588f328'

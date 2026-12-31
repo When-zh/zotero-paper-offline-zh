@@ -1,7 +1,7 @@
 """Translate text in common document formats while preserving their containers."""
 
 import csv
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import copy
 import html
 import io
@@ -30,12 +30,49 @@ OOXML = {
 ODF_TEXT = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
 HTML_SKIP = {"script", "style", "code", "pre", "math", "svg", "textarea", "template"}
 LEXICAL = re.compile(r"[A-Za-z]{2,}")
+LINK = re.compile(r"https?://[^\s<>，。；！？、（）【】]+(?<![.,;!?])|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 IDENTIFIER = re.compile(r"[A-Z]{2,8}(?:[-_][A-Z0-9]+)*|[a-zA-Z]+[_/][\w/.-]+")
 STATUS = {"abstract", "summary", "methods", "results", "findings", "keywords", "appendix", "median", "mean", "true", "false", "humidity", "yes", "no", "open", "closed", "enabled", "disabled", "pass", "fail"}
 
 
+def chunks_for_model(section, reverse):
+    # Split on sentence boundaries first so a long paragraph does not lose a
+    # subject, decimal point, or citation at a fixed-width boundary.
+    limit = 450 if reverse else 850
+    boundary = (r"[。！？]\s*" if reverse else
+                r"(?<!\bFig)(?<!\bal)(?<!\bDr)(?<!\bEq)(?<!\b[A-Za-z])[.!?]\s+(?=[A-Z])")
+    # Long passages sometimes echo the preceding sentence during model retries.
+    # Keep sentence inputs independent and let Inference reuse identical requests.
+    if len(section) > limit:
+        start = 0
+        for match in re.finditer(boundary, section):
+            sentence = section[start:match.end()]
+            yield from split_oversize(sentence, limit)
+            start = match.end()
+        section = section[start:]
+    yield from split_oversize(section, limit)
+
+
+def split_oversize(section, limit):
+    while len(section) > limit:
+        cuts = [m.end() for m in re.finditer(r"[，；、]|\s+", section[:limit])]
+        cut = cuts[-1] if cuts and cuts[-1] > limit//3 else limit
+        for marker in re.finditer(r"\d+(?:[,.]\d+)*|\[[0-9, –-]+\]|[A-Za-z]+", section):
+            if marker.start() >= cut:
+                break
+            if marker.start() < cut < marker.end() and marker.start():
+                cut = marker.start()
+                break
+        yield section[:cut]
+        section = section[cut:]
+    if section:
+        yield section
+
+
 class Translator:
-    def __init__(self, run, status):
+    def __init__(self, run, status, reverse=False):
+        self.reverse = reverse
+        self.lexical = re.compile(r"[一-鿿㐀-䶿豈-﫿]") if reverse else LEXICAL
         self.run = run
         self.status = status
         self.count = self.retained = self.processed = 0
@@ -45,35 +82,58 @@ class Translator:
         lead = text[:len(text) - len(text.lstrip())]
         tail = text[len(text.rstrip()):]
         core = text.strip()
-        if (not LEXICAL.search(core) or
+        if (not self.lexical.search(core) or
                 (IDENTIFIER.fullmatch(core) and core.casefold() not in STATUS)):
             return text
         if core not in self.cache:
-            sections = re.split(r"(https?://[^\s<]+|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b)", core)
+            # Keep a sentence around a URL intact. Never accept a changed URL.
+            links = LINK.findall(core)
+            if links and len(core) < 460 and "{{" not in core:
+                keys = ["{{v%d}}" % n for n in range(len(links))]
+                markers = iter(keys)
+                masked = LINK.sub(lambda _: next(markers), core)
+                if self.lexical.search(re.sub(r"\{\{v\d+\}\}", "", masked)):
+                    result = self.run(masked, label_unit=False)
+                    if (result != masked and re.findall(r"\{\{v\d+\}\}", result) == keys
+                            and not LINK.search(result)):
+                        for key, url in zip(keys, links):
+                            result = result.replace(key, url)
+                        self.cache[core] = result
+                        self.count += 1
+                        self.processed += 1
+                        return lead + result + tail
+            sections = re.split("(" + LINK.pattern + ")", core)
             parts = []
             for index, section in enumerate(sections):
                 if index % 2 or not section.strip():
                     parts.append(section)
                     continue
                 # Keep full sentences together where possible and bound model input.
-                chunks = re.findall(r".{1,1400}(?:[.!?](?=\s|$)|(?=\s|$))|.{1,1400}",
-                                    section, flags=re.S)
+                chunks = chunks_for_model(section, self.reverse)
                 translated = []
                 for chunk in chunks:
                     plain = chunk.strip()
                     model_input = re.sub(r"(\d)\s+per\s*cent\b", r"\1%", plain, flags=re.I)
-                    value = self.run(model_input, label_unit=len(plain.split()) <= 3) if LEXICAL.search(plain) else plain
+                    value = self.run(model_input, label_unit=len(plain.split()) <= 3) if self.lexical.search(plain) else plain
                     if value == model_input:
                         value = plain
                     self.processed += 1
                     if value != plain:
                         self.count += 1
-                        if re.search(r"(?:\b[A-Za-z]{2,}\s+){5}[A-Za-z]{2,}", value):
+                        leftover = (self.lexical.search(value) if self.reverse else
+                                    re.search(r"(?:\b[A-Za-z]{2,}\s+){5}[A-Za-z]{2,}", value))
+                        if leftover:
                             self.retained += 1
-                    elif len(plain.split()) >= 2:
+                    elif self.reverse or len(plain.split()) >= 2:
                         self.retained += 1
                     translated.append(chunk[:len(chunk)-len(chunk.lstrip())] + value +
                                       chunk[len(chunk.rstrip()):] if plain else chunk)
+                if self.reverse:
+                    for i in range(1, len(translated)):
+                        if (translated[i-1] and translated[i] and not translated[i-1][-1].isspace()
+                                and not translated[i][0].isspace()
+                                and translated[i-1][-1] in ".!?"):
+                            translated[i] = " " + translated[i]
                 parts.append("".join(translated))
             self.cache[core] = "".join(parts)
             done = self.processed
@@ -269,7 +329,7 @@ def markdown(text, translate):
                 fence = None
             lines.append(line)
             continue
-        if fence or line.startswith(("    ", "\t")) or not LEXICAL.search(line):
+        if fence or line.startswith(("    ", "\t")) or not re.search(r"[A-Za-z]{2}|[㐀-鿿豈-﫿]", line):
             lines.append(line)
             continue
         # Protect link destinations, code, inline math, tags and Markdown markers.
@@ -330,11 +390,11 @@ def part_type(name, extension):
     return None
 
 
-def translate_document(source: Path, output: Path, status: Path, run, workers=1, learn=None):
+def translate_document(source: Path, output: Path, status: Path, run, workers=1, learn=None, reverse=False, report=progress):
     extension = source.suffix.lower()
     if extension not in FORMATS:
         raise PaperError("暂不支持此文件格式。")
-    translator = Translator(run, status)
+    translator = Translator(run, None, reverse)
 
     def render(data, kind):
         def convert(callback):
@@ -348,22 +408,24 @@ def translate_document(source: Path, output: Path, status: Path, run, workers=1,
             def collect(text, *, label_unit=False):
                 requests[text, label_unit] = None
                 return text
-            convert(Translator(collect, None))
+            convert(Translator(collect, None, reverse))
             if learn:
                 learn(key[0] for key in requests)
-            if workers == 1:
-                return convert(translator)
             def infer(key):
                 return run(key[0], label_unit=key[1])
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 keys = sorted(requests, key=lambda key: -len(key[0]))
+                if keys:
+                    report(status, stage=f"正在翻译当前部分 · 0 / {len(keys)} 个文本块", percent=0)
                 for offset in range(0, len(keys), 48):
                     batch = keys[offset:offset+48]
-                    for done, _ in enumerate(pool.map(infer, batch), offset+1):
-                        progress(status, stage=f"正在翻译当前部分 · {done} / {len(keys)} 个文本块")
+                    for done, job in enumerate(as_completed([pool.submit(infer, key) for key in batch]), offset+1):
+                        job.result()
+                        report(status, stage=f"正在翻译当前部分 · {done} / {len(keys)} 个文本块",
+                                 percent=done * 100 // len(keys))
         return convert(translator)
 
-    progress(status, stage="正在读取文档…")
+    report(status, stage="正在读取文档…")
     if extension in ZIP_TYPES:
         try:
             with ZipFile(source) as original, ZipFile(output, "w") as result:
@@ -389,5 +451,5 @@ def translate_document(source: Path, output: Path, status: Path, run, workers=1,
     else:
         output.write_bytes(render(source.read_bytes(), extension))
     if not translator.count:
-        raise PaperError("此文件没有成功翻译的英文文本。图片、公式和代码中的内容会保留原样。")
-    progress(status, stage="已生成同格式译文", percent=100, retained=translator.retained)
+        raise PaperError("未生成译文。请核对翻译方向，并确认正文是可编辑的文字。图片、公式和代码会保留原样。")
+    report(status, stage="已生成同格式译文", percent=100, retained=translator.retained)
